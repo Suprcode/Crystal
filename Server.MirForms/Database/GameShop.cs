@@ -52,12 +52,15 @@ namespace Server
             ClassFilter_lb.Items.Add("All Classes");
             CategoryFilter_lb.Items.Add("All Categories");
 
-            for (int i = 0; i < SMain.EditEnvir.GameShopList.Count; i++)
+            foreach (var item in Envir.GameShopList)
             {
-                if (!ClassFilter_lb.Items.Contains(SMain.EditEnvir.GameShopList[i].Class)) ClassFilter_lb.Items.Add(SMain.EditEnvir.GameShopList[i].Class);
-                if (!CategoryFilter_lb.Items.Contains(SMain.EditEnvir.GameShopList[i].Category)) CategoryFilter_lb.Items.Add(SMain.EditEnvir.GameShopList[i].Category);
+                // Older catalogues could have an enabled currency without a price.
+                if (item.GoldPrice == 0) item.CanBuyGold = false;
+                if (item.CreditPrice == 0) item.CanBuyCredit = false;
 
-                GameShopListBox.Items.Add(SMain.EditEnvir.GameShopList[i]);
+                if (!ClassFilter_lb.Items.Contains(item.Class)) ClassFilter_lb.Items.Add(item.Class);
+                if (!CategoryFilter_lb.Items.Contains(item.Category)) CategoryFilter_lb.Items.Add(item.Category);
+                GameShopListBox.Items.Add(item);
             }
 
             ClassFilter_lb.Text = "All Classes";
@@ -113,6 +116,7 @@ namespace Server
 
             ItemDetails_gb.Visible = true;
 
+            GoldPrice_textbox.BackColor = GPPrice_textbox.BackColor = SystemColors.Window;
             GoldPrice_textbox.Text = SelectedItems[0].GoldPrice.ToString();
             GPPrice_textbox.Text = SelectedItems[0].CreditPrice.ToString();
             Stock_textbox.Text = SelectedItems[0].Stock.ToString();
@@ -122,8 +126,7 @@ namespace Server
             TopItem_checkbox.Checked = SelectedItems[0].TopItem;
             DealofDay_checkbox.Checked = SelectedItems[0].Deal;
             Count_textbox.Text = SelectedItems[0].Count.ToString();
-            CreditOnlyBox.Checked = SelectedItems[0].CanBuyCredit;
-            GoldOnlyBox.Checked = SelectedItems[0].CanBuyGold;
+            UpdatePaymentOptions();
 
             // Set the ItemComboBox selection to match the ItemIndex
             if (SelectedItems[0].Info != null && !string.IsNullOrEmpty(SelectedItems[0].Info.Name))
@@ -172,30 +175,43 @@ namespace Server
             }
         }
 
+        private void UpdatePaymentOptions()
+        {
+            GoldOnlyBox.Enabled = SelectedItems.All(item => item.GoldPrice > 0);
+            CreditOnlyBox.Enabled = SelectedItems.All(item => item.CreditPrice > 0);
+            GoldOnlyBox.Checked = SelectedItems.All(item => item.CanBuyGold);
+            CreditOnlyBox.Checked = SelectedItems.All(item => item.CanBuyCredit);
+        }
+
         private void GoldPrice_textbox_TextChanged(object sender, EventArgs e)
         {
+            if (ActiveControl != sender) return;
 
-            uint temp;
-
-            if (!uint.TryParse(GoldPrice_textbox.Text, out temp))
+            if (!uint.TryParse(GoldPrice_textbox.Text, out uint price))
             {
                 GoldPrice_textbox.BackColor = Color.Red;
                 return;
             }
 
-            GoldPrice_textbox.BackColor = SystemColors.Window;
+            SetGoldPrice(price);
+            UpdatePaymentOptions();
+        }
 
-            for (int i = 0; i < SelectedItems.Count; i++)
-                SelectedItems[i].GoldPrice = temp;
+        private void SetGoldPrice(uint price)
+        {
+            GoldPrice_textbox.BackColor = SystemColors.Window;
+            foreach (var item in SelectedItems)
+            {
+                item.GoldPrice = price;
+                if (price == 0) item.CanBuyGold = false;
+            }
         }
 
         private void GPPrice_textbox_TextChanged(object sender, EventArgs e)
         {
             if (ActiveControl != sender) return;
 
-            uint temp;
-
-            if (!uint.TryParse(ActiveControl.Text, out temp))
+            if (!uint.TryParse(ActiveControl.Text, out uint price))
             {
                 ActiveControl.BackColor = Color.Red;
                 return;
@@ -203,10 +219,20 @@ namespace Server
 
             ActiveControl.BackColor = SystemColors.Window;
 
-            for (int i = 0; i < SelectedItems.Count; i++)
-                SelectedItems[i].CreditPrice = temp;
+            foreach (var item in SelectedItems)
+            {
+                item.CreditPrice = price;
+                if (price == 0) item.CanBuyCredit = false;
+            }
 
-            if (ActiveControl.Text != "") GoldPrice_textbox.Text = (temp * Settings.CredxGold).ToString();
+            // Leave an independent gold price intact when conversion cannot produce a valid fee.
+            long gold = (long)price * Settings.CredxGold;
+            if (gold > 0 && gold <= uint.MaxValue)
+            {
+                GoldPrice_textbox.Text = gold.ToString();
+                SetGoldPrice((uint)gold);
+            }
+            UpdatePaymentOptions();
         }
 
         private void Class_combo_SelectedIndexChanged(object sender, EventArgs e)
@@ -369,8 +395,8 @@ namespace Server
             if (ActiveControl != sender)
                 return;
 
-            for (int i = 0; i < SelectedItems.Count; i++)
-                SelectedItems[i].CanBuyGold = GoldOnlyBox.Checked;
+            foreach (var item in SelectedItems)
+                item.CanBuyGold = GoldOnlyBox.Checked && item.GoldPrice > 0;
         }
 
         private void CreditOnly_CheckedChanged(object sender, EventArgs e)
@@ -378,8 +404,8 @@ namespace Server
             if (ActiveControl != sender)
                 return;
 
-            for (int i = 0; i < SelectedItems.Count; i++)
-                SelectedItems[i].CanBuyCredit = CreditOnlyBox.Checked;
+            foreach (var item in SelectedItems)
+                item.CanBuyCredit = CreditOnlyBox.Checked && item.CreditPrice > 0;
         }
 
         #region Load Items
