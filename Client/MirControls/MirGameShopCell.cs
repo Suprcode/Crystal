@@ -15,6 +15,18 @@ namespace Client.MirControls
         public MirButton BuyItem, PreviewItem;
         public MirImageControl ViewerBackground;
         public byte Quantity = 1;
+        private int MaxQuantity
+        {
+            get
+            {
+                if (Item?.Info == null || Item.Count == 0) return 0;
+                int limit = Math.Min(99, 5 * Item.Info.StackSize / Item.Count);
+                return Item.Stock == 0 ? limit : Math.Min(limit, Item.Stock);
+            }
+        }
+
+        private ulong GoldCost => Item.CanBuyGold ? (ulong)Item.GoldPrice * Quantity : 0;
+        private ulong CreditCost => Item.CanBuyCredit ? (ulong)Item.CreditPrice * Quantity : 0;
         public MirButton quantityUp, quantityDown;
         public MirLabel quantity;
         public GameShopViewer Viewer;
@@ -145,12 +157,7 @@ namespace Client.MirControls
             };
             quantityUp.Click += (o, e) =>
             {
-                if (CMain.Shift) Quantity += 10;
-                else Quantity++;
-
-                if (((decimal)(Quantity * Item.Count) / Item.Info.StackSize) > 5) Quantity = ((5 * Item.Info.StackSize) / Item.Count) > 99 ? Quantity = 99 : Quantity = (byte)((5 * Item.Info.StackSize) / Item.Count);
-                if (Quantity >= 99) Quantity = 99;
-                if (Item.Stock != 0 && Quantity > Item.Stock) Quantity = (byte)Item.Stock;
+                if (MaxQuantity > 0) Quantity = (byte)Math.Min(MaxQuantity, Quantity + (CMain.Shift ? 10 : 1));
             };
 
             quantityDown = new MirButton
@@ -166,10 +173,7 @@ namespace Client.MirControls
             quantityDown.Click += (o, e) =>
             {
 
-                if (CMain.Shift) Quantity -= 10;
-                else Quantity--;
-
-                if (Quantity <= 1 || Quantity > 99) Quantity = 1;
+                Quantity = (byte)Math.Max(1, Quantity - (CMain.Shift ? 10 : 1));
             };
 
             quantity = new MirLabel
@@ -188,53 +192,29 @@ namespace Client.MirControls
 
         public void BuyProduct()
         {
-            uint CreditCost;
-            uint GoldCost;
-            MirMessageBox messageBox;
-            int pType = -1;
-            if (GameScene.Scene.GameShopDialog.PaymentTypeCredit.Checked && Item.CanBuyCredit)
-            {
-                pType = 0;
-            }
-            else if (GameScene.Scene.GameShopDialog.PaymentTypeGold.Checked && Item.CanBuyGold)
-            {
-                pType = 1;
-            }
-            if (pType == -1)
+            if (Quantity == 0 || Quantity > MaxQuantity) return;
+
+            var dialog = GameScene.Scene.GameShopDialog;
+            bool credit = dialog.PaymentTypeCredit.Checked && CreditCost > 0;
+            bool gold = dialog.PaymentTypeGold.Checked && GoldCost > 0;
+            if (!credit && !gold)
             {
                 GameScene.Scene.ChatDialog.ReceiveChat(GameLanguage.ClientTextMap.GetLocalization(ClientTextKeys.YouMustSelectPaymentType), ChatType.System);
                 return;
             }
-            switch (pType)
-            {
-                case 0: //  Credit
-                    if (Item.CreditPrice * Quantity <= GameScene.Credit)
-                    {
-                        CreditCost = Item.CreditPrice * Quantity;
-                        messageBox = new MirMessageBox(GameLanguage.ClientTextMap.GetLocalization((ClientTextKeys.ConfirmBuyItemCredits), Item.Info.FriendlyName, Quantity, CreditCost, Item.Count), MirMessageBoxButtons.YesNo);
-                        messageBox.YesButton.Click += (o, e) => Network.Enqueue(new C.GameshopBuy { GIndex = Item.GIndex, Quantity = Quantity, PType = pType });
-                        messageBox.NoButton.Click += (o, e) => { };
-                        messageBox.Show();
-                    }
-                    else
-                        GameScene.Scene.ChatDialog.ReceiveChat(GameLanguage.ClientTextMap.GetLocalization(ClientTextKeys.YouCantAffordSelectedItem), ChatType.System);
-                    break;
-                case 1: //  Gold
-                    if (Item.GoldPrice * Quantity <= GameScene.Gold)
-                    {
-                        GoldCost = Item.GoldPrice * Quantity;
-                        messageBox = new MirMessageBox(GameLanguage.ClientTextMap.GetLocalization((ClientTextKeys.ConfirmPurchaseItemGold), Item.Info.FriendlyName, Quantity, GoldCost, Item.Count), MirMessageBoxButtons.YesNo);
-                        messageBox.YesButton.Click += (o, e) => Network.Enqueue(new C.GameshopBuy { GIndex = Item.GIndex, Quantity = Quantity, PType = pType });
-                        messageBox.NoButton.Click += (o, e) => { };
-                        messageBox.Show();
-                    }
-                    else
-                        GameScene.Scene.ChatDialog.ReceiveChat(GameLanguage.ClientTextMap.GetLocalization(ClientTextKeys.YouCantAffordSelectedItem), ChatType.System);
-                    break;
-                default:
 
-                    return;
+            ulong cost = credit ? CreditCost : GoldCost;
+            if (cost > (credit ? GameScene.Credit : GameScene.Gold))
+            {
+                GameScene.Scene.ChatDialog.ReceiveChat(GameLanguage.ClientTextMap.GetLocalization(ClientTextKeys.YouCantAffordSelectedItem), ChatType.System);
+                return;
             }
+
+            var request = new C.GameshopBuy { GIndex = Item.GIndex, Quantity = Quantity, PType = credit ? 0 : 1 };
+            var key = credit ? ClientTextKeys.ConfirmBuyItemCredits : ClientTextKeys.ConfirmPurchaseItemGold;
+            var messageBox = new MirMessageBox(GameLanguage.ClientTextMap.GetLocalization(key, Item.Info.FriendlyName, Quantity, cost, Item.Count), MirMessageBoxButtons.YesNo);
+            messageBox.YesButton.Click += (o, e) => Network.Enqueue(request);
+            messageBox.Show();
         }
 
         public override void OnMouseMove(MouseEventArgs e)
@@ -266,10 +246,9 @@ namespace Client.MirControls
             nameLabel.Text = Item.Info.FriendlyName;
             nameLabel.Text = nameLabel.Text.Length > 17 ? nameLabel.Text.Substring(0, 17) : nameLabel.Text;
             nameLabel.ForeColour = GameScene.Scene.GradeNameColor(Item.Info.Grade);
-            if (Item.CanBuyGold)
-                goldLabel.Text = (Item.GoldPrice * Quantity).ToString("###,###,##0");
-            if (Item.CanBuyCredit)
-                gpLabel.Text = (Item.CreditPrice * Quantity).ToString("###,###,##0");
+            goldLabel.Text = GoldCost > 0 ? GoldCost.ToString("N0") : string.Empty;
+            gpLabel.Text = CreditCost > 0 ? CreditCost.ToString("N0") : string.Empty;
+            BuyItem.Enabled = Quantity > 0 && Quantity <= MaxQuantity && (GoldCost > 0 || CreditCost > 0);
             if (Item.Stock >= 99) stockLabel.Text = "99+";
             if (Item.Stock == 0) stockLabel.Text = "∞";
             else stockLabel.Text = Item.Stock.ToString();

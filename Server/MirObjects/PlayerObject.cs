@@ -13846,187 +13846,83 @@ namespace Server.MirObjects
         {
             if (Quantity < 1 || Quantity > 99) return;
 
-            List<GameShopItem> shopList = Envir.GameShopList;
-            GameShopItem Product = null;
-
-            int purchased;
-            bool stockAvailable = false;
-            bool canAfford = false;
-            uint CreditCost = 0;
-            uint GoldCost = 0;
-
-            List<UserItem> mailItems = new List<UserItem>();
-
-            for (int i = 0; i < shopList.Count; i++)
-            {
-                if (shopList[i].GIndex == GIndex)
-                {
-                    Product = shopList[i];
-                    break;
-                }
-            }
-
-            if (Product == null || Product.Info == null || Product.Count < 1 || Product.Info.StackSize < 1)
+            var product = Envir.GameShopList.FirstOrDefault(item => item.GIndex == GIndex);
+            var info = product?.Info == null ? null : Envir.GetItemInfo(product.Info.Index);
+            if (info == null || product.Count == 0 || info.StackSize == 0 || product.Info.StackSize == 0)
             {
                 ReceiveChat(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.YouBuyItemNotInShop), ChatType.System);
-                MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization((ServerTextKeys.PlayerBuyNonexistentItem), Info.Name));
+                MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.PlayerBuyNonexistentItem, Info.Name));
                 return;
             }
 
-            if (((decimal)(Quantity * Product.Count) / Product.Info.StackSize) > 5) return;
+            // The catalogue and live item definitions can differ while the database is being edited.
+            int itemCount = Quantity * product.Count;
+            if (itemCount > 5 * Math.Min(product.Info.StackSize, info.StackSize)) return;
 
-            if (Product.Stock != 0)
+            int totalSold = Envir.GameshopLog.GetValueOrDefault(GIndex);
+            int purchased = product.iStock ? Info.GSpurchases.GetValueOrDefault(GIndex) : totalSold;
+            if (product.Stock != 0 && (purchased < 0 || (long)purchased + Quantity > product.Stock))
             {
-
-                if (Product.iStock) //Invididual Stock
-                {
-                    Info.GSpurchases.TryGetValue(Product.GIndex, out purchased);
-                }
-                else //Server Stock
-                {
-                    Envir.GameshopLog.TryGetValue(Product.GIndex, out purchased);
-                }
-
-                if (Product.Stock - purchased - Quantity >= 0)
-                {
-                    stockAvailable = true;
-                }
-                else
-                {
-                    ReceiveChat(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.YouBuyMoreThanAvailable), ChatType.System);
-                    GameShopStock(Product);
-                    MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization((ServerTextKeys.PlayerBuyItemStockUnavailable), Info.Name, Product.Info.FriendlyName, Quantity));
-                    return;
-                }
-            }
-            else
-            {
-                stockAvailable = true;
-            }
-
-            if (stockAvailable)
-            {
-                MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization((ServerTextKeys.PlayerBuyItemStockAvailable), Info.Name, Product.Info.FriendlyName, Quantity));
-
-                if (PType == 0)
-                {
-                    var cost = (ulong)Product.CreditPrice * Quantity;
-                    if (Product.CanBuyCredit && cost <= Account.Credit)
-                    {
-                        canAfford = true;
-                        CreditCost = (uint)cost;
-                    }
-                }
-                else if (PType == 1)
-                {
-                    var goldcost = (ulong)Product.GoldPrice * Quantity;
-                    if (Product.CanBuyGold && goldcost <= Account.Gold)
-                    {
-                        canAfford = true;
-                        GoldCost = (uint)goldcost;
-                    }
-                }
-                else
-                {
-                    ReceiveChat(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.YouDontHaveEnoughCurrency), ChatType.System);
-                    MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization((ServerTextKeys.PlayerBuyItemNotEnoughCurrency), Info.Name, Product.Info.FriendlyName, Quantity));
-                    return;
-                }
-            }
-            else
-            {
+                ReceiveChat(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.YouBuyMoreThanAvailable), ChatType.System);
+                GameShopStock(product);
+                MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.PlayerBuyItemStockUnavailable, Info.Name, info.FriendlyName, Quantity));
                 return;
             }
 
-            if (canAfford)
+            MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.PlayerBuyItemStockAvailable, Info.Name, info.FriendlyName, Quantity));
+
+            uint unitPrice = PType switch
             {
-                MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization((ServerTextKeys.PlayerBuyItemEnoughCurrency), Info.Name, Product.Info.FriendlyName, Quantity, PType));
-                if (PType == 0)
-                {
-                    Account.Credit -= CreditCost;
-                    Report.CreditChanged(CreditCost, true, Product.Info.FriendlyName);
-                    if (CreditCost != 0) Enqueue(new S.LoseCredit { Credit = CreditCost });
-
-                }
-                if (PType == 1)
-                {
-                    Account.Gold -= GoldCost;
-                    Report.GoldChanged(GoldCost, true, Product.Info.FriendlyName);
-                    if (GoldCost != 0) Enqueue(new S.LoseGold { Gold = GoldCost });
-                }
-
-                if (Product.iStock && Product.Stock != 0)
-                {
-                    Info.GSpurchases.TryGetValue(Product.GIndex, out purchased);
-                    if (purchased == 0)
-                    {
-                        Info.GSpurchases[Product.GIndex] = Quantity;
-                    }
-                    else
-                    {
-                        Info.GSpurchases[Product.GIndex] += Quantity;
-                    }
-                }
-
-                Envir.GameshopLog.TryGetValue(Product.GIndex, out purchased);
-                if (purchased == 0)
-                {
-                    Envir.GameshopLog[Product.GIndex] = Quantity;
-                }
-                else
-                {
-                    Envir.GameshopLog[Product.GIndex] += Quantity;
-                }
-
-                if (Product.Stock != 0) GameShopStock(Product);
-            }
-            else
-            {
-                return;
-            }
-
-            Report.ItemGSBought(Product, Quantity, CreditCost, GoldCost);
-
-            int quantity = Quantity * Product.Count;
-
-            if (Product.Info.StackSize <= 1 || quantity == 1)
-            {
-                for (int i = 0; i < quantity; i++)
-                {
-                    UserItem mailItem = Envir.CreateFreshItem(Envir.GetItemInfo(Product.Info.Index));
-
-                    mailItems.Add(mailItem);
-                }
-            }
-            else
-            {
-                while (quantity > 0)
-                {
-                    UserItem mailItem = Envir.CreateFreshItem(Envir.GetItemInfo(Product.Info.Index));
-                    mailItem.Count = 0;
-                    for (int i = 0; i < mailItem.Info.StackSize; i++)
-                    {
-                        mailItem.Count++;
-                        quantity--;
-                        if (quantity == 0) break;
-                    }
-                    if (mailItem.Count == 0) break;
-
-                    mailItems.Add(mailItem);
-
-                }
-            }
-
-            MailInfo mail = new MailInfo(Info.Index)
-            {
-                MailID = ++Envir.NextMailID,
-                Sender = "Gameshop",
-                Message = GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.ThankYouPurchaseGameshop),
-                Items = mailItems,
+                0 when product.CanBuyCredit => product.CreditPrice,
+                1 when product.CanBuyGold => product.GoldPrice,
+                _ => 0
             };
+            ulong total = (ulong)unitPrice * Quantity;
+            if (unitPrice == 0 || total > (PType == 0 ? Account.Credit : Account.Gold))
+            {
+                ReceiveChat(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.YouDontHaveEnoughCurrency), ChatType.System);
+                MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.PlayerBuyItemNotEnoughCurrency, Info.Name, info.FriendlyName, Quantity));
+                return;
+            }
+
+            var mail = new MailInfo(Info.Index)
+            {
+                RecipientInfo = Info,
+                Sender = "Gameshop",
+                Message = GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.ThankYouPurchaseGameshop)
+            };
+            while (itemCount > 0)
+            {
+                var item = Envir.CreateFreshItem(info);
+                item.Count = (ushort)Math.Min(itemCount, info.StackSize);
+                mail.Items.Add(item);
+                itemCount -= item.Count;
+            }
+
+            MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.PlayerBuyItemEnoughCurrency, Info.Name, info.FriendlyName, Quantity, PType));
+            uint cost = (uint)total;
+            if (PType == 0)
+            {
+                Account.Credit -= cost;
+                Report.CreditChanged(cost, true, info.FriendlyName);
+                Enqueue(new S.LoseCredit { Credit = cost });
+            }
+            else
+            {
+                Account.Gold -= cost;
+                Report.GoldChanged(cost, true, info.FriendlyName);
+                Enqueue(new S.LoseGold { Gold = cost });
+            }
+
+            if (product.iStock && product.Stock != 0)
+                Info.GSpurchases[GIndex] = purchased + Quantity;
+            Envir.GameshopLog[GIndex] = totalSold + Quantity;
+            if (product.Stock != 0) GameShopStock(product);
+
+            Report.ItemGSBought(product, Quantity, PType == 0 ? cost : 0, PType == 1 ? cost : 0);
             mail.Send();
 
-            MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization((ServerTextKeys.PlayerBuyingItemsSent), Info.Name, Product.Info.FriendlyName, Quantity));
+            MessageQueue.EnqueueDebugging(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.PlayerBuyingItemsSent, Info.Name, info.FriendlyName, Quantity));
             ReceiveChat(GameLanguage.ServerTextMap.GetLocalization(ServerTextKeys.PurchasesSentMailbox), ChatType.Hint);
         }
 

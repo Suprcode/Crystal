@@ -7,6 +7,8 @@ using S = ServerPackets;
 // Exercise the production handlers without starting a server or loading player databases.
 int checks = 0;
 Envir.Main.NextUserItemID = 10000;
+Envir.LoadVersion = Envir.Version;
+Envir.LoadCustomVersion = Envir.CustomVersion;
 void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
@@ -17,12 +19,27 @@ TestPlayer Player()
 {
     var p = (TestPlayer)RuntimeHelpers.GetUninitializedObject(typeof(TestPlayer));
     p.Packets = new();
-    p.Info = new CharacterInfo { Index = 1, Name = "SecurityTest", Level = 50 };
+    p.Info = new CharacterInfo
+    {
+        Index = 1, Name = "SecurityTest", Level = 50, CreationIP = "127.0.0.1",
+        LastLoginDate = Envir.Main.Now, Heroes = new HeroInfo[1]
+    };
     p.Account = new AccountInfo { Gold = 1000 };
     p.Info.AccountInfo = p.Account;
+    p.Account.Characters.Add(p.Info);
     p.Stats = new Stats { [Stat.BagWeight] = int.MaxValue };
     p.Report = new Reporting(p);
     return p;
+}
+
+AccountInfo ReloadAccount(AccountInfo account)
+{
+    using var stream = new MemoryStream();
+    using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        account.Save(writer);
+    stream.Position = 0;
+    using var reader = new BinaryReader(stream);
+    return new AccountInfo(reader);
 }
 
 UserItem Item(ulong id, ushort count = 60, ItemInfo info = null) =>
@@ -278,6 +295,107 @@ foreach (var restrict in restrictions)
         "Attachment equipment bypassed locked storage");
 }
 
+foreach (int payment in new[] { 0, 1 })
+{
+    var p = Player();
+    Envir.Main.CharacterList.Add(p.Info);
+    var info = new ItemInfo { Index = 654322, Name = "PaymentTest", Type = ItemType.Potion, StackSize = 20 };
+    var product = new GameShopItem { GIndex = 765433, Info = info, ItemIndex = info.Index, Count = 2,
+        Stock = 100, iStock = true, CanBuyCredit = true, CanBuyGold = true, CreditPrice = 10, GoldPrice = 10 };
+    Envir.Main.ItemInfoList.Add(info);
+    Envir.Main.GameShopList.Add(product);
+
+    void Reject(byte quantity, string reason, int? type = null)
+    {
+        var before = (p.Account.Credit, p.Account.Gold, Envir.Main.NextUserItemID, Envir.Main.NextMailID);
+        p.GameshopBuy(product.GIndex, quantity, type ?? payment);
+        Check(before == (p.Account.Credit, p.Account.Gold, Envir.Main.NextUserItemID, Envir.Main.NextMailID) &&
+            p.Info.Mail.Count == 0 && p.Info.GSpurchases.Count == 0 &&
+            !Envir.Main.GameshopLog.ContainsKey(product.GIndex) &&
+            !p.Packets.Any(packet => packet is S.LoseGold or S.LoseCredit),
+            $"Shop changed state on rejected payment {payment}: {reason}");
+    }
+
+    p.Account.Credit = p.Account.Gold = uint.MaxValue;
+    Reject(2, "unknown currency", 2);
+    product.CanBuyCredit = payment != 0;
+    product.CanBuyGold = payment != 1;
+    Reject(2, "disabled currency");
+    product.CanBuyCredit = product.CanBuyGold = true;
+    if (payment == 0) product.CreditPrice = 0;
+    else product.GoldPrice = 0;
+    Reject(2, "zero unit price");
+    product.CreditPrice = product.GoldPrice = uint.MaxValue / 2 + 1;
+    Reject(2, "total exceeds wallet capacity");
+    product.CreditPrice = product.GoldPrice = 10;
+    Reject(0, "empty order");
+    Reject(51, "more than five stacks");
+    product.Count = 1;
+    Reject(100, "more than 99 bundles");
+    product.Count = 0;
+    Reject(1, "empty bundle");
+    product.Count = 2;
+    info.StackSize = 0;
+    Reject(1, "invalid stack size");
+    product.Info = new ItemInfo { Index = info.Index, StackSize = 20 };
+    info.StackSize = 1;
+    Reject(3, "live stack size smaller than catalogue");
+    product.Info = info;
+    info.StackSize = 20;
+    if (payment == 0) p.Account.Credit = 499;
+    else p.Account.Gold = 499;
+    Reject(50, "one short of the total");
+
+    if (payment == 0) p.Account.Credit++;
+    else p.Account.Gold++;
+    p.GameshopBuy(product.GIndex, 50, payment);
+    var saved = ReloadAccount(p.Account);
+    var character = saved.Characters.Single();
+    var parcel = character.Mail.Single();
+    Check(saved.Credit == (payment == 0 ? 0u : uint.MaxValue) && saved.Gold == (payment == 1 ? 0u : uint.MaxValue) &&
+        parcel.Items.Count == 5 && parcel.Items.All(item => item.Info == info && item.Count == 20) &&
+        character.GSpurchases[product.GIndex] == 50 && Envir.Main.GameshopLog[product.GIndex] == 50,
+        $"Incorrect debit, stock or five-stack delivery for exact payment {payment}");
+    Envir.Main.GameshopLog.Remove(product.GIndex);
+    Envir.Main.GameShopList.Remove(product);
+    Envir.Main.ItemInfoList.Remove(info);
+    Envir.Main.CharacterList.Remove(p.Info);
+}
+
+{
+    var info = new ItemInfo { Index = 654323, Name = "ParcelTest", Type = ItemType.Potion, StackSize = 20 };
+    var product = new GameShopItem { GIndex = 765434, Info = info, ItemIndex = info.Index, Stock = 100,
+        CanBuyCredit = true, CanBuyGold = true, CreditPrice = 3, GoldPrice = uint.MaxValue };
+    Envir.Main.ItemInfoList.Add(info);
+    Envir.Main.GameShopList.Add(product);
+
+    var p = Player();
+    p.Account.Gold = 0;
+    p.GameshopBuy(product.GIndex, 1, 0);
+    p.GameshopBuy(product.GIndex, 1, 1);
+    var saved = ReloadAccount(p.Account);
+    Check(saved.Credit == 0 && saved.Gold == 0 && saved.Characters.Single().Mail.Count == 0 &&
+        !Envir.Main.GameshopLog.ContainsKey(product.GIndex), "Unfunded purchases changed saved state");
+
+    p.Account.Credit = 300;
+    p.Account.Gold = uint.MaxValue;
+    p.GameshopBuy(product.GIndex, 99, 0);
+    product.CreditPrice = 0; // A bad credit price must not prevent a valid gold purchase.
+    p.GameshopBuy(product.GIndex, 1, 1);
+    saved = ReloadAccount(p.Account);
+    var parcels = saved.Characters.Single().Mail;
+    Check(saved.Credit == 3 && saved.Gold == 0 && parcels.Count == 2 &&
+        parcels[0].Items.Select(item => (int)item.Count).SequenceEqual(new[] { 20, 20, 20, 20, 19 }) &&
+        parcels[1].Items.Single().Count == 1 && Envir.Main.GameshopLog[product.GIndex] == 100,
+        "Two paid parcels or their debits were not preserved");
+    p.Account.Gold = uint.MaxValue;
+    p.GameshopBuy(product.GIndex, 1, 1);
+    Check(p.Account.Gold == uint.MaxValue && p.Info.Mail.Count == 2, "Shop bypassed shared stock limit");
+    Envir.Main.GameshopLog.Remove(product.GIndex);
+    Envir.Main.GameShopList.Remove(product);
+    Envir.Main.ItemInfoList.Remove(info);
+}
+
 {
     var p = Player();
     Envir.Main.CharacterList.Add(p.Info);
@@ -297,6 +415,7 @@ foreach (var restrict in restrictions)
     p.GameshopBuy(product.GIndex, 2, 1);
     Check(p.Account.Gold == uint.MaxValue - 2 && p.Info.Mail.Single().Items.Sum(item => item.Count) == 80000,
         "Large shop bundle lost quantities or charged incorrect price");
+    Envir.Main.GameshopLog.Remove(product.GIndex);
     Envir.Main.GameShopList.Remove(product);
     Envir.Main.ItemInfoList.Remove(info);
     Envir.Main.CharacterList.Remove(p.Info);
